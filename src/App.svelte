@@ -42,6 +42,39 @@
     frame = { width: window.innerWidth, height: window.innerHeight };
   };
   const largestPx = $derived(fittedLargest(words, frame.width, frame.height, scale));
+  // The estimate uses average letter widths, and the real text can be wider. So the rendered cloud is measured, and the
+  // size is reduced while its words overflow. The measured size is kept for the frame and the words it was measured for.
+  let cloudEl = $state<HTMLElement | null>(null);
+  let wordsRev = $state(0);
+  let fit = $state<{ key: string; px: number; tries: number; shown: number } | null>(null);
+  const fitKey = $derived(`${frame.width}x${frame.height}|${scale}|${wordsRev}|${words.length}|${largest}`);
+  const fitted = $derived(fit && fit.key === fitKey ? fit : null);
+  const sizePx = $derived(fitted ? fitted.px : largestPx);
+  const fitTries = $derived(fitted ? fitted.tries : 0);
+  // the words shown: all of them, unless even the smallest size leaves rows cut off at the bottom
+  const shownCount = $derived(fitted ? fitted.shown : words.length);
+  $effect(() => {
+    const el = cloudEl;
+    const key = fitKey;
+    const px = sizePx;
+    const tries = fitTries;
+    const count = shownCount;
+    if (!el || words.length === 0) return;
+    const frameId = requestAnimationFrame(() => {
+      // a row cut at the bottom edge counts as overflow, however small
+      if (el.scrollHeight <= el.clientHeight + 1) return;
+      if (px > 12 * scale && tries < 12) {
+        const ratio = el.clientHeight / el.scrollHeight;
+        fit = { key, px: Math.max(12 * scale, px * Math.min(0.97, ratio)), tries: tries + 1, shown: count };
+        return;
+      }
+      // at the smallest size, the least counted words are left out, so no row is cut
+      const bottom = el.getBoundingClientRect().bottom;
+      const first = [...el.children].findIndex((li) => li.getBoundingClientRect().bottom > bottom + 1);
+      if (first > 0 && first < count) fit = { key, px, tries, shown: first };
+    });
+    return () => cancelAnimationFrame(frameId);
+  });
   const draftIsSaved = $derived(!!draft && clouds.some((c) => c.id === draft!.id));
   const draftProblem = $derived(draft ? cloudProblem({ ...draft, keywords: draft.kind === 'custom' ? keywordsFrom(keywordsText) : [] }) : null);
 
@@ -91,6 +124,7 @@
     // the period is chosen in the dashboard's widget footer, and the app passes it in the frame's address (days)
     const days = Number(new URLSearchParams(location.search).get('days')) || widgetCloud.days;
     words = await countFor(widgetCloud, days);
+    wordsRev += 1;
     status = 'ready';
   };
 
@@ -160,6 +194,8 @@
     new ResizeObserver(readFrame).observe(document.body);
     plugin.onWidget(async () => {
       readFrame();
+      // the frame can still be settling when the widget opens, so the size is read again after the layout
+      requestAnimationFrame(readFrame);
       view = 'widget';
       applyNomieValues();
       await loadWidget();
@@ -186,14 +222,14 @@
     {:else if words.length === 0}
       <p class="muted">{t('noWords')}</p>
     {:else if widgetCloud}
-      <ul class="cloud">
-        {#each words as word (word.text)}
+      <ul class="cloud" bind:this={cloudEl}>
+        {#each words.slice(0, shownCount) as word (word.text)}
           {@const weight = weightOf(word.count, largest)}
           <li>
             <button
               class="word"
               class:tap={widgetCloud.kind === 'persons'}
-              style="font-size: {wordPx(weight, largestPx, 9 * scale)}px; font-weight: {weight > 0.6 ? 700 : 500}; color: color-mix(in srgb, {widgetCloud.color} {Math.round(45 + 55 * weight)}%, var(--text));"
+              style="font-size: {wordPx(weight, sizePx, 9 * scale)}px; font-weight: {weight > 0.6 ? 700 : 500}; color: color-mix(in srgb, {widgetCloud.color} {Math.round(45 + 55 * weight)}%, var(--text));"
               onclick={() => tapWord(word)}
             >{word.text}</button>
           </li>
@@ -301,7 +337,8 @@
   .text { display: flex; flex: 1; flex-direction: column; min-width: 0; }
   .title { font-weight: 600; }
   .badge { display: inline-flex; align-items: center; justify-content: center; width: 36px; height: 36px; border-radius: 10px; flex-shrink: 0; }
-  .head { display: flex; align-items: center; gap: 8px; }
+  /* the widget's header is small and muted, as the classic word cloud widget's, so the words have the room */
+  .head { display: flex; align-items: center; gap: 6px; margin-bottom: 2px; font-size: calc(13px * var(--scale)); font-weight: 600; color: var(--muted); }
   .meta { margin-left: auto; color: var(--muted); }
   .link { border: 0; background: transparent; color: var(--tint); font: inherit; padding: 0; cursor: pointer; }
   .field { display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
